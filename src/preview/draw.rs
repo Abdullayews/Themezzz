@@ -498,6 +498,24 @@ fn add_span(acc: &mut [f32], ix0: i64, xa: f64, xb: f64, wgt: f32) {
 // ---------- Image helpers (kept from the original renderer) ----------
 
 /// Source-over composite of `src` onto `img` at (dx, dy).
+/// Composite one straight-alpha pixel over `dst` (in place).
+pub(crate) fn paste_px(dst: &mut image::Rgba<u8>, p: &image::Rgba<u8>) {
+    if p[3] == 255 {
+        *dst = *p;
+    } else if p[3] > 0 {
+        let sa = f32::from(p[3]) / 255.0;
+        let da = f32::from(dst[3]) / 255.0;
+        let oa = sa + da * (1.0 - sa);
+        if oa > 0.0 {
+            for c in 0..3 {
+                let v = (f32::from(p[c]) * sa + f32::from(dst[c]) * da * (1.0 - sa)) / oa;
+                dst[c] = v.round().clamp(0.0, 255.0) as u8;
+            }
+            dst[3] = (oa * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+}
+
 pub(crate) fn paste_rgba(img: &mut RgbaImage, src: &RgbaImage, dx: i64, dy: i64) {
     let (iw, ih) = img.dimensions();
     for (x, y, p) in src.enumerate_pixels() {
@@ -527,11 +545,15 @@ pub(crate) fn cover_rgba_filter(
     let (iw, ih) = img.dimensions();
     let src_ratio = f64::from(iw) / f64::from(ih).max(1.0);
     let dst_ratio = f64::from(w) / f64::from(h).max(1.0);
+    // cover = crop the SOURCE to the destination's aspect ratio (keeping
+    // the larger dimension), then resize to exactly w×h — never stretch.
     let (cw, ch) = if src_ratio > dst_ratio {
-        let cw = ((f64::from(h) * src_ratio).round() as u32).min(iw);
+        // source is wider: keep full height, crop width to ih * dst_ratio
+        let cw = ((f64::from(ih) * dst_ratio).round() as u32).clamp(1, iw);
         (cw, ih)
     } else {
-        let ch = ((f64::from(w) / src_ratio).round() as u32).min(ih);
+        // source is taller: keep full width, crop height to iw / dst_ratio
+        let ch = ((f64::from(iw) / dst_ratio).round() as u32).clamp(1, ih);
         (iw, ch)
     };
     let cx = (iw - cw) / 2;
