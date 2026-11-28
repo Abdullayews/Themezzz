@@ -24,7 +24,7 @@ use image::{DynamicImage, Rgba, RgbaImage};
 
 use crate::colors::{build_attheme, Resolved, Rgb};
 pub use draw::blur_rgba;
-pub(crate) use draw::{cover_rgba, paste_rgba, D};
+pub(crate) use draw::{cover_rgba, paste_px, paste_rgba, D};
 use scene::Scene;
 use theme::ThemeView;
 
@@ -90,7 +90,7 @@ pub fn render_with_report(a: &PreviewArgs) -> (Vec<u8>, Report) {
 
     let mut img = RgbaImage::new(w, h);
     paint_backdrop(&mut img, a, &t);
-    chat::draw(&mut img, &sc, a.wall_bytes);
+    chat::draw(&mut img, &sc, a.wall_bytes, a.blur);
     list::draw(&mut img, &sc);
 
     // no shadow/composite passes: the portrait sits on the page directly
@@ -188,9 +188,9 @@ mod tests {
             assert!(rep.missing.is_empty(), "{:?}", rep.missing);
             outs.push(out);
         }
-        // blur is a wallpaper-image transform inside the exported theme; the
-        // glass composition derives wallpaper roles from the theme colours,
-        // so the two previews are allowed to match here.
+        // the screen itself now shows the (possibly blurred) wallpaper, so
+        // sharp vs blurred previews differ; the dedicated blur_toggle test
+        // asserts that. Here we only check both render cleanly.
         if let Ok(dir) = std::env::var("THEMEZZZ_DUMP") {
             std::fs::write(format!("{dir}/wall_sharp.png"), &outs[0]).unwrap();
             std::fs::write(format!("{dir}/wall_blur.png"), &outs[1]).unwrap();
@@ -248,11 +248,12 @@ mod tests {
     }
 
     #[test]
-    fn heart_shows_the_users_image() {
-        // strongly bicolored image: left half pure red, right half pure
-        // green. The heart's centre-left must sample red-dominant pixels,
-        // centre-right green-dominant ones — proving the picture (not a
-        // flat theme fill) is inside the heart silhouette.
+    fn screen_shows_the_users_image_full_screen() {
+        // bicolored image: left half pure red, right half pure green. The
+        // chat screen is a 600×1092 device-px rect at (152,228); with the
+        // user's image set, the WHOLE screen is the picture — probe points
+        // away from bubbles/bars must be red on the left, green on the
+        // right, proving a full-screen wallpaper (not just the heart).
         let img = image::RgbaImage::from_fn(400, 400, |x, _| {
             if x < 200 {
                 image::Rgba([200, 20, 20, 255])
@@ -280,18 +281,84 @@ mod tests {
         })
         .0;
         let im = image::load_from_memory(&png).unwrap().to_rgb8();
-        // heart box in device px (u = 2): x 298..605, y 575..863. Sample the
-        // left lobe below the bubbles and the right lobe in the gap between
-        // bubble rows (canvas y=305) — both strictly inside the silhouette.
-        let left = im.get_pixel(360, 720);
-        let right = im.get_pixel(560, 610);
+        // overlay-free probes in device px, verified against the reference
+        // layout: inside the screen rect (152..752 × 228..1320), clear of
+        // bubbles/bars/heart and of the card's rounded corners
+        let probes_left = [(180, 240), (200, 300), (200, 600)];
+        let probes_right = [(740, 240), (740, 400), (740, 600)];
+        for &(x, y) in &probes_left {
+            let p = im.get_pixel(x, y);
+            assert!(
+                i16::from(p[0]) - i16::from(p[1]) > 40,
+                "({x},{y}) must be red-dominant, got {p:?}"
+            );
+        }
+        for &(x, y) in &probes_right {
+            let p = im.get_pixel(x, y);
+            assert!(
+                i16::from(p[1]) - i16::from(p[0]) > 40,
+                "({x},{y}) must be green-dominant, got {p:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn blur_toggle_changes_the_screen() {
+        // the blur toggle must visibly change the rendered screen — same
+        // source, blur on vs off, screens must differ
+        let img = image::RgbaImage::from_fn(320, 240, |x, y| {
+            // hard checkerboard: blurring it must shift many pixels
+            let v = if (x / 16 + y / 16) % 2 == 0 { 240 } else { 15 };
+            image::Rgba([v, v, v, 255])
+        });
+        let mut buf = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut buf, image::ImageFormat::Png)
+            .unwrap();
+        let wall = buf.into_inner();
+        let secs = COLOR_SECTIONS
+            .iter()
+            .map(|k| (k.to_string(), SectionChoice::default()))
+            .collect();
+        let res = resolve_theme(&pal(), &secs, "dark");
+        let alphas = BTreeMap::new();
+        let mut screens = Vec::new();
+        for blur in [false, true] {
+            let png = render_with_report(&PreviewArgs {
+                colors: &res,
+                alphas: &alphas,
+                wall_bytes: Some(&wall),
+                wall_flat: None,
+                blur,
+            })
+            .0;
+            let im = image::load_from_memory(&png).unwrap().to_rgb8();
+            // per-pixel |diff| over the screen rect (blur preserves the
+            // mean, so a plain sum would stay nearly equal)
+            let mut acc = 0u64;
+            for y in (228..1320).step_by(4) {
+                for x in (152..752).step_by(4) {
+                    let p = im.get_pixel(x, y);
+                    acc += u64::from(p[0]) + u64::from(p[1]) + u64::from(p[2]);
+                }
+            }
+            screens.push((acc, im));
+        }
+        // the sharp screen must keep hard edges (high max) while the
+        // blurred one smears them: compare sampled pixels directly
+        let mut total_diff = 0u64;
+        for y in (228..1320).step_by(4) {
+            for x in (152..752).step_by(4) {
+                let a = screens[0].1.get_pixel(x, y);
+                let b = screens[1].1.get_pixel(x, y);
+                for c in 0..3 {
+                    total_diff += u64::from(a[c].abs_diff(b[c]));
+                }
+            }
+        }
         assert!(
-            i16::from(left[0]) - i16::from(left[1]) > 40,
-            "heart left must be red-dominant, got {left:?}"
-        );
-        assert!(
-            i16::from(right[1]) - i16::from(right[0]) > 40,
-            "heart right must be green-dominant, got {right:?}"
+            total_diff > 50_000,
+            "blur must visibly change the screen, total |diff| = {total_diff}"
         );
     }
 
