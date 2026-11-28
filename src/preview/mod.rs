@@ -303,6 +303,96 @@ mod tests {
     }
 
     #[test]
+    fn wallpaper_fills_the_card_but_not_one_pixel_outside() {
+        // the photo covers the WHOLE card (header/input zones included),
+        // clipped exactly to the card's rounded shape:
+        //  - a header pill pixel differs from the plain photo there (the
+        //    ink pill must float ON TOP of the wallpaper, not be buried);
+        //  - the checkerboard never appears outside the card rect, even
+        //    diagonally past the rounded corners (mask regression).
+        let img = image::RgbaImage::from_fn(400, 400, |x, y| {
+            // vivid checker so every tile is unmistakable
+            let (cx, cy) = ((x / 50) as usize, (y / 50) as usize);
+            let cols: [[u8; 3]; 4] = [[250, 10, 10], [10, 250, 10], [10, 10, 250], [250, 250, 10]];
+            let c = cols[(cx + cy) % 4];
+            image::Rgba([c[0], c[1], c[2], 255])
+        });
+        let mut buf = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut buf, image::ImageFormat::Png)
+            .unwrap();
+        let wall = buf.into_inner();
+        let secs = COLOR_SECTIONS
+            .iter()
+            .map(|k| (k.to_string(), SectionChoice::default()))
+            .collect();
+        let res = resolve_theme(&pal(), &secs, "dark");
+        let alphas = BTreeMap::new();
+        let png = render_with_report(&PreviewArgs {
+            colors: &res,
+            alphas: &alphas,
+            wall_bytes: Some(&wall),
+            wall_flat: None,
+            blur: false,
+        })
+        .0;
+        let im = image::load_from_memory(&png).unwrap().to_rgb8();
+
+        // 1) header zone IS the photo: canvas (80,80) → device (160,160)
+        //    must be a checker colour, not the card colour
+        let hdr = im.get_pixel(160, 160);
+        assert!(
+            hdr[2] > 150 && hdr[0] < 100,
+            "header zone must show the wallpaper, got {hdr:?}"
+        );
+
+        // 2) but the header PILL is on top: canvas (170,80) → device
+        //    (340,160) is inside the name pill (142..218 × 75..85); it must
+        //    differ from the bare photo sample at canvas (80,80)
+        let pill = im.get_pixel(340, 160);
+        let bare = im.get_pixel(160, 160);
+        assert!(
+            i16::from(pill[0]).abs_diff(i16::from(bare[0])) > 20
+                || i16::from(pill[1]).abs_diff(i16::from(bare[1])) > 20,
+            "header pill must be visible over the wallpaper: {pill:?} vs {bare:?}"
+        );
+
+        // 3) no checker leaks outside the card rect (152..752 × 120..1432):
+        //    sample a ring of points 4px OUTSIDE the card on all sides and
+        //    diagonally past each rounded corner
+        let mut leaks = Vec::new();
+        for &(x, y) in &[
+            (300, 116),
+            (452, 116),
+            (600, 116),
+            (300, 1436),
+            (452, 1436),
+            (600, 1436),
+            (148, 300),
+            (148, 700),
+            (148, 1100),
+            (756, 300),
+            (756, 700),
+            (756, 1100),
+            // corner circle centers ± (r+4) diagonally: r = 68
+            (220 - 51, 188 - 51),
+            (684 + 51, 188 - 51),
+            (220 - 51, 1364 + 51),
+            (684 + 51, 1364 + 51),
+        ] {
+            let p = im.get_pixel(x, y);
+            let vivid = p[0] > 150 && p[1] < 100 || p[1] > 150 && p[2] < 100;
+            if vivid {
+                leaks.push((x, y, *p));
+            }
+        }
+        assert!(
+            leaks.is_empty(),
+            "wallpaper leaked outside the card: {leaks:?}"
+        );
+    }
+
+    #[test]
     fn blur_toggle_changes_the_screen() {
         // the blur toggle must visibly change the rendered screen — same
         // source, blur on vs off, screens must differ

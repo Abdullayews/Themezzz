@@ -569,14 +569,15 @@ pub(crate) fn draw(img: &mut RgbaImage, sc: &Scene, a_wall: Option<&[u8]>, blur:
         &mut d, sc, CHAT_X, CHAT_Y, PHONE_W, PHONE_H, PHONE_R, r.card,
     );
 
-    /* ---- header (on card colour, reference y 75..105) ---- */
+    /* ---- screen: the user's image full-screen, or blobs + heart ---- */
+    wallpaper(&mut d, sc, &r, a_wall, blur);
+
+    /* ---- header (reference y 75..105; drawn AFTER the wallpaper so the
+    //      pills stay visible over a full-card photo, like the input bar) ---- */
     dot(&mut d, sc, 111.0, 87.0, 11.0, r.ink);
     pill(&mut d, sc, 142.0, 75.0, 76.0, 10.0, r.ink);
     pill(&mut d, sc, 142.0, 93.0, 46.0, 10.0, r.ink);
     dot(&mut d, sc, 341.0, 87.0, 11.0, r.ink);
-
-    /* ---- screen: the user's image full-screen, or blobs + heart ---- */
-    wallpaper(&mut d, sc, &r, a_wall, blur);
 
     /* ---- caption 1 + sparkles + orbit (over the wallpaper) ---- */
     caption(&mut d, sc, 198.0, 154.0, &[112.0, 96.0], &r);
