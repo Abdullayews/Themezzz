@@ -21,6 +21,8 @@ jobs:
         run: cargo test --locked --verbose
       - name: Render preview smoke test
         run: cargo run --locked --bin render_preview
+      - name: Install Pillow for the preview check
+        run: python3 -m pip install --user pillow
       - name: Check previews are non-blank
         run: |
           python3 - <<'EOF'
